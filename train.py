@@ -4,21 +4,8 @@ import torch.nn as nn
 from torch.utils.data import TensorDataset, DataLoader
 from load_data_from_mat import load_pre_data_from_mat
 from model import ColorToTrajectoryModel
+from constants import *
 
-# --- Hyperparameters ---
-SEQ_LEN = 150
-INPUT_DURATION = 50
-HIDDEN_SIZE = 128
-DT = 0.05
-TAU = 1.0
-ACTIVATION = "tanh"
-
-LR = 2e-3
-EPOCHS = 1500
-BATCH_SIZE = 8
-WEIGHT_DECAY = 1e-5 #?
-GRAD_CLIP = 5.0
-ENDPOINT_ALPHA = 20.0
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # --- Load averaged data per color (pre only) ---

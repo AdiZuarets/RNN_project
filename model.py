@@ -14,7 +14,7 @@ class RateRNNCell(nn.Module):
         hidden_size: int,
         dt: float = 0.1,
         tau: float = 1.0,
-        activation: str = "tanh",
+        activation: str = "relu",
     ):
         super().__init__()
         self.hidden_size = hidden_size
@@ -39,13 +39,13 @@ class RateRNNCell(nn.Module):
         r_t: (B, H)
         returns r_{t+1}: (B, H)
         """
-        #drive = r_t W^T + x_t U^T
+        # drive = r_t W^T + x_t U^T
         drive = torch.matmul(r_t, self.W.T) + torch.matmul(x_t, self.U.T)
-        #φ_t = φ(drive)
+        # φ_t = φ(drive)
         phi_term = self.phi(drive)
-        #dr/dt = -r_t + φ_t
+        # dr/dt = -r_t + φ_t
         drdt = -r_t + phi_term
-        #r_{t+1} = r_t + (Δt / τ) * ( -r_t + φ(Wr_t + Ux_t))
+        # r_{t+1} = r_t + (Δt / τ) * ( -r_t + φ(Wr_t + Ux_t))
         r_next = r_t + (self.dt / self.tau) * drdt
         return r_next
 
@@ -60,7 +60,7 @@ class RateRNN(nn.Module):
         hidden_size: int,
         dt: float = 0.1,
         tau: float = 1.0,
-        activation: str = "tanh",
+        activation: str = "relu",
     ):
         super().__init__()
         self.cell = RateRNNCell(
@@ -112,7 +112,7 @@ class ColorToTrajectoryModel(nn.Module):
         output_size: int = 3,
         dt: float = 0.1,
         tau: float = 1.0,
-        activation: str = "tanh",
+        activation: str = "relu",
     ):
         super().__init__()
         self.rnn = RateRNN(

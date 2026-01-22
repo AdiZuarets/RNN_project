@@ -9,7 +9,8 @@ from model import ColorToTrajectoryModel  # uses RateRNN inside
 
 # ---------- Config ----------
 RNN_MODEL_PATH = "trained_rate_rnn.pt"
-COLOR_INDEX = randint(0, 7)  # will be bounded to 0..C-1 after loading
+# COLOR_INDEX = randint(0, 7)  # will be bounded to 0..C-1 after loading
+COLOR_INDEX = 2
 OUT_DIR = "hidden_plots"  # where to save figures
 SAVE_NUMPY = True  # also save arrays as .npy
 # Bias settings
@@ -27,6 +28,36 @@ def build_one_hot_sequence(num_colors: int, seq_len: int, color_index: int, inpu
     color_index = max(0, min(color_index, num_colors - 1))
     x[:, :on, color_index] = 1.0
     return x
+
+
+def rollout_hidden_with_bias_every_step(model: ColorToTrajectoryModel, x: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """
+    Roll out the hidden states while *injecting the same bias vector at each time step*.
+    At each t:
+        r_aug = r_t + b
+        r_{t+1} = cell(x_t, r_aug)
+    so the bias affects W @ r at the NEXT step, propagating through the network.
+    Returns (T, H)
+    """
+    device = next(model.parameters()).device
+    x = x.to(device)
+    b = b.to(device)
+
+    cell = model.rnn.cell  # RateRNNCell
+    H = cell.hidden_size
+    T = x.shape[1]
+
+    r_t = torch.zeros(1, H, device=device)
+    states = []
+    with torch.no_grad():
+        for t in range(T):
+            x_t = x[:, t, :]       # (1, C)
+            r_aug = r_t + b        # inject bias on current state
+            r_t = cell(x_t, r_aug) # step using augmented state
+            states.append(r_t.clone())
+
+    r_biased = torch.stack(states, dim=1).squeeze(0)  # (T, H)
+    return r_biased
 
 
 def main():
@@ -54,71 +85,36 @@ def main():
     )
     model.load_state_dict(ckpt["model_state"])
     model.eval()
+    model.to("cpu")
 
     # --- Build input (same format as training/evaluation) ---
     x = build_one_hot_sequence(num_colors=C, seq_len=T, color_index=color_idx, input_duration=inpdur)
 
-    # --- Run RNN to get hidden states (B=1, T, H) ---
+    # --- Run RNN to get baseline hidden states (B=1, T, H) ---
     with torch.no_grad():
         r = model.rnn(x)  # (1, T, H)
-    r = r.squeeze(0).cpu()  # (T, H)  baseline hidden states (before bias)
+    r = r.squeeze(0).cpu()  # (T, H)  baseline hidden states (before bias injection)
 
     # --- Save baseline hidden states (optional) ---
     if SAVE_NUMPY:
         np.save(os.path.join(OUT_DIR, f"hidden_states_color{color_idx}_baseline.npy"), r.numpy())
 
-    # ========== Bias injection ==========
-    # We create a Gaussian bias vector 'b' of shape (H,), mean 0, std BIAS_STD,
-    # and add the same bias to each time step → r_biased[t, :] = r[t, :] + b
+    # ========== Bias injection with propagation through dynamics ==========
+    # Create Gaussian bias vector 'b' (H,) once, constant across time, applied every step.
     if APPLY_BIAS:
         b = torch.randn(H) * BIAS_STD  # (H,)
         b_np = b.numpy()
         print("\n=== Bias vector (length H) ===")
-        print(b_np)  # print bias vector as requested
+        print(b_np)  # print bias vector for inspection
         if SAVE_NUMPY:
             np.save(os.path.join(OUT_DIR, f"bias_vector_color{color_idx}.npy"), b_np)
 
-        # Broadcast to (T, H): same bias each time step
-        r_biased = r + b.unsqueeze(0).expand(T, H)
+        # Roll out dynamics with bias injected at EVERY step (not post-hoc addition)
+        r_biased = rollout_hidden_with_bias_every_step(model, x, b).cpu()  # (T, H)
         if SAVE_NUMPY:
             np.save(os.path.join(OUT_DIR, f"hidden_states_color{color_idx}_biased.npy"), r_biased.numpy())
     else:
         r_biased = r  # no change
-
-    # # --- Heatmaps: before vs after ---
-    # # Baseline heatmap
-    # plt.figure(figsize=(10, 6))
-    # plt.imshow(r.T, aspect="auto", interpolation="nearest")
-    # plt.colorbar(label="activation")
-    # plt.xlabel("time step")
-    # plt.ylabel("neuron index (hidden)")
-    # plt.title(f"Hidden states heatmap (baseline) — color {color_idx}")
-    # plt.tight_layout()
-    # plt.savefig(os.path.join(OUT_DIR, f"hidden_heatmap_color{color_idx}_baseline.png"))
-    # plt.close()
-    #
-    # # Biased heatmap
-    # plt.figure(figsize=(10, 6))
-    # plt.imshow(r_biased.T, aspect="auto", interpolation="nearest")
-    # plt.colorbar(label="activation")
-    # plt.xlabel("time step")
-    # plt.ylabel("neuron index (hidden)")
-    # plt.title(f"Hidden states heatmap (biased, std={BIAS_STD}) — color {color_idx}")
-    # plt.tight_layout()
-    # plt.savefig(os.path.join(OUT_DIR, f"hidden_heatmap_color{color_idx}_biased.png"))
-    # plt.close()
-    #
-    # # Optional: difference heatmap (biased - baseline)
-    # diff = (r_biased - r).T  # (H, T)
-    # plt.figure(figsize=(10, 6))
-    # plt.imshow(diff, aspect="auto", interpolation="nearest")
-    # plt.colorbar(label="Δactivation (biased - baseline)")
-    # plt.xlabel("time step")
-    # plt.ylabel("neuron index (hidden)")
-    # plt.title(f"Hidden states Δ (biased - baseline) — color {color_idx}")
-    # plt.tight_layout()
-    # plt.savefig(os.path.join(OUT_DIR, f"hidden_heatmap_color{color_idx}_delta.png"))
-    # plt.close()
 
     # --- Per-neuron time series: overlay baseline vs biased ---
     # Saves one PNG per neuron showing both curves
